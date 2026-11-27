@@ -834,3 +834,52 @@ describe('runtime: emissão no formato do Builder do time', () => {
     expect(fed).toEqual([{ name: 'screen_view', params: { ambiente: 'app-x', produto: 'saude', funcionalidade: 'reembolso', subfuncionalidade: 'tipo-documento', tela: 'app-x:saude:reembolso:tipo-documento' } }]);
   });
 });
+
+describe('runtime: tela apresentada como overlay embutido', () => {
+  const sent: TrackingEvent[] = [];
+  let stop: (() => void) | undefined;
+  const screen = (owner: string, funcionalidade: string, tela: string) => encodeTrackingToken({ owner, funcionalidade, tela, screenId: tela });
+  const runtime = (routed: string | null) => ({ ...deps('fed', sent), mode: 'ref' as const, routedSelector: () => routed });
+  const views = () => sent.filter((event) => event.name === 'screen_view');
+  const modal = () => document.querySelector('ds-modal')!;
+  const present = () => modal().dispatchEvent(new CustomEvent('dsModalDidPresent', { bubbles: true, composed: true }));
+  const dismiss = () => modal().dispatchEvent(new CustomEvent('dsModalDidDismiss', { bubbles: true, composed: true }));
+  const mount = (modalRef: string) => {
+    document.body.innerHTML = `<app-inicio><ion-content data-at-ref="${screen('fed', 'home', 'inicio')}"></ion-content>`
+      + `<lib-onboarding><ds-modal data-at-ref="${modalRef}"><button>Fechar</button></ds-modal></lib-onboarding></app-inicio>`;
+  };
+
+  beforeEach(() => { sent.length = 0; });
+  afterEach(() => { stop?.(); stop = undefined; document.body.innerHTML = ''; });
+
+  it('página com rota montada por seletor e aberta como modal envia screen_view a cada apresentação, nunca antes', async () => {
+    mount(screen('fed', 'onboarding-novidades', 'onboarding-novidades'));
+    stop = installDomTracker(document, runtime('app-inicio'));
+    await flush();
+    expect(views()).toEqual([]);
+    const global = document.documentElement.getAttribute('data-at-current-screen');
+    present(); await flush();
+    expect(views()).toEqual([{ name: 'screen_view', params: expect.objectContaining({ funcionalidade: 'onboarding-novidades', tela: 'app-x:saude:onboarding-novidades' }) }]);
+    dismiss(); present(); await flush();
+    expect(views()).toHaveLength(2);
+    expect(document.documentElement.getAttribute('data-at-current-screen')).toBe(global);
+  });
+
+  it('a tela da rota ativa sai pela navegação: apresentar o próprio marcador não duplica', async () => {
+    mount(screen('fed', 'onboarding-novidades', 'onboarding-novidades'));
+    stop = installDomTracker(document, runtime('lib-onboarding'));
+    present(); await flush();
+    expect(views()).toEqual([]);
+  });
+
+  it('modal sem marcador de tela ou de outro owner não envia screen_view', async () => {
+    mount(encodeTrackingToken({ owner: 'fed', funcionalidade: 'home', tela: 'inicio', click: { id: 'x', event: 'click', elemento: 'botao', rotulo: 'x' } }));
+    stop = installDomTracker(document, runtime('app-inicio'));
+    present(); await flush();
+    stop();
+    mount(screen('outro', 'onboarding-novidades', 'onboarding-novidades'));
+    stop = installDomTracker(document, runtime('app-inicio'));
+    present(); await flush();
+    expect(views()).toEqual([]);
+  });
+});

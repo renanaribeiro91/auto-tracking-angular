@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.6.1 — 2026-11-27
+
+- Página com rota montada por seletor em outra tela e aberta como modal (overlay de web component ou Ionic com `<prefixo>ModalDidPresent`, cujo marcador de tela é o próprio overlay) envia o `screen_view` da sua tela a cada apresentação, como a planilha já lista. Quando essa página é a da rota ativa, o evento continua saindo só pela navegação, sem duplicar; a tela global segue sendo a de baixo.
+
 ## 2.6.0 — 2026-11-11
 
 - Gesto reconhecido em código por diretiva de atributo (de pacote ou do projeto, qualquer nome: o motor lê o seletor e o `emit` da própria classe) é um clique igual ao do controle da mesma ação: `<ion-content [gesto] (esquerda)="voltar()">` envia `voltar`/`botao`/`clique`, como o botão voltar. O runtime se inscreve no `@Output` real da diretiva do host (pelo metadado `ɵdir.outputs`), sem imitar a regra do gesto; sem diretiva no host, nada é enviado. Na planilha, o mesmo evento vindo do botão e do gesto é uma linha só.

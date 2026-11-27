@@ -28,6 +28,8 @@ export interface DomTrackerDeps {
    * própria diretiva, sem evento DOM). Devolve o cancelamento, ou `null` quando a diretiva ainda não existe no host.
    */
   subscribeOutput?(host: Element, output: string, listener: () => void): (() => void) | null;
+  /** Seletor do componente da rota ativa: o screen_view dele sai pela navegação, nunca pela apresentação de overlay. */
+  routedSelector?(): string | null;
 }
 
 type Params = Record<string, string>;
@@ -276,6 +278,7 @@ export class DomEventTracker {
         if (!DomEventTracker.isElement(overlay)) return;
         bindOverlay(overlay);
         this.emitOverlayView(overlay);
+        this.emitPresentedScreen(overlay);
       } catch (error) { this.warnSafely(`[auto-tracking] visualização ignorada com segurança: ${String(error)}`); }
     };
     const onPresent = (event: Event): void => showOverlay(event.target);
@@ -441,11 +444,34 @@ export class DomEventTracker {
       return true;
     }
     this.document.documentElement.setAttribute(CURRENT_SCREEN_ATTRIBUTE, `${screen.funcionalidade}|${screen.tela}`);
+    this.sendScreenView(marker, screen);
+    return true;
+  }
 
-    const screenId = descriptor?.screenId ?? marker.getAttribute('data-at-screen')!;
+  /**
+   * Tela cujo marcador é o próprio overlay (página com rota montada por seletor em outra tela e aberta como modal):
+   * cada apresentação é uma visualização da tela. A da rota ativa já sai pela navegação e nunca duplica; a tela global
+   * segue sendo a de baixo, que volta a ser a visível no fechamento.
+   */
+  private emitPresentedScreen(overlay: Element): void {
+    const mode = this.deps.mode ?? 'classic';
+    const descriptor = DomEventTracker.descriptorOf(overlay, mode);
+    if (mode === 'ref' ? !descriptor?.screenId : !overlay.hasAttribute('data-at-screen')) return;
+    if ((descriptor?.owner ?? overlay.getAttribute('data-at-owner')) !== this.deps.owner) return;
+    const routed = this.deps.routedSelector?.();
+    if (routed && DomEventTracker.findScreenMarker(this.document, routed, mode) === overlay) return;
+    const screen = DomEventTracker.screenOfMarker(overlay, mode);
+    if (!screen) {
+      this.warnSafely('[auto-tracking] screen_view ignorado: tela com mais de um caminho apresentada fora da rota, sem prova do caminho');
+      return;
+    }
+    this.sendScreenView(overlay, screen);
+  }
+
+  private sendScreenView(marker: Element, screen: Screen): void {
+    const screenId = DomEventTracker.descriptorOf(marker, this.deps.mode ?? 'classic')?.screenId ?? marker.getAttribute('data-at-screen')!;
     void this.dispatch('screen_view', (environment, product) => DomEventTracker.baseParams(screen, environment, product), screenId)
       .catch((error) => this.warnSafely(`[auto-tracking] falha no envio: ${String(error)}`));
-    return true;
   }
 
   /** Primeiro elemento marcado no caminho do evento, por ID ou output mapeado. */

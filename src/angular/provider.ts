@@ -158,7 +158,7 @@ class AutoTrackingLifecycle {
         let subscription: { unsubscribe(): void } | undefined;
         let deactivateSurfaces: (() => void) | undefined;
         try {
-          const tracker = new DomEventTracker(document, this.dependencies(dispatcher, surfaces));
+          const tracker = new DomEventTracker(document, this.dependencies(dispatcher, surfaces, router));
           // Eventos e MutationObserver não devem disparar detecção de mudanças
           // do Angular em cada clique/mutação de outro componente/owner.
           const register = (): void => {
@@ -217,7 +217,7 @@ class AutoTrackingLifecycle {
     });
   }
 
-  private dependencies(dispatcher: TrackingDispatcher, surfaces: AutoTrackingSurfaces): DomTrackerDeps {
+  private dependencies(dispatcher: TrackingDispatcher, surfaces: AutoTrackingSurfaces, router: Router | null): DomTrackerDeps {
     return {
       root: this.options.root,
       owner: this.options.owner,
@@ -229,6 +229,7 @@ class AutoTrackingLifecycle {
       send: (event) => dispatcher.send(event),
       warn: (message) => console.warn(message),
       subscribeOutput: subscribeDirectiveOutput,
+      routedSelector: () => (router ? routedSelector(router) : null),
     };
   }
 
