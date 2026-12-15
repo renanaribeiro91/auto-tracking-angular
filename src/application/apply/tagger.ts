@@ -3,7 +3,7 @@ import { START_TAG, TemplateAnalysis } from './template-analysis.js';
 import { BACKWARD_ACTION, CHANGE_CONTROL_TAGS, DOM_GESTURES, FORWARD_ACTION, TECHNICAL_EVENT, COMPONENT_NAVIGATION_OUTPUT, OBJECT_VERBS, IONIC_OWN_ACTION, PERSONAL_DATA_EXPRESSION, PERSONAL_FIELD_WORDS, PERSON_WORDS, PERSON_IDENTIFIER_WORDS, PERSONAL_RECORD_WORDS, GENERIC_OWNER_WORDS, CLASSIFIER_WORDS, CHOICE_VERBS, GESTURE_HANDLER_WORDS, BACK_REDUNDANT_WORDS, TECHNICAL_LABEL_WORDS, UI_STRUCTURE_WORDS, ACTION_VERBS, isInputField, looksLikeIdentifier, BOUND_LABEL_ATTRIBUTES, GENERIC_ELEMENT_LABEL, LABEL_ATTRIBUTES, OPTION_CONTAINER_TAG, COMPOUND_LABEL_INPUT, INLINE_OVERLAY_HOST_KIND, INLINE_OVERLAY_KIND, OVERLAY_HEADING_MARKUP, OVERLAY_NAME_NOISE } from './tagger.constants.js';
 import { OVERLAY_HOST_TAG } from '../../domain/contract/overlay.js';
 import type { ComponentDef, ComponentCatalog, OutputTrigger } from './ports/component-catalog.js';
-import { joinLabel, labelSlug, MAX_PROVEN_LABEL, productLabel, slug } from '../../domain/contract/slug.js';
+import { joinLabel, labelSlug, MAX_PROVEN_LABEL, overlayActionLabel, productLabel, slug } from '../../domain/contract/slug.js';
 import { decodeOutputBindings, type OutputBinding } from '../../domain/contract/output-bindings.js';
 import { encodeScreenRoutes, type ScreenRoute } from '../../domain/contract/screen-binding.js';
 import { decodeTrackingToken } from '../../domain/contract/tracking-token.js';
@@ -28,6 +28,8 @@ export interface TagEntry {
   readonly vinculo_tela?: 'rota' | 'origem';
   /** rótulo normalizado exatamente como enviado em runtime; vazio apenas em screen_view */
   readonly rotulo: string;
+  /** Fechar do próprio web component de overlay: o runtime liga o gesto à tela de origem, sem marcação no template. */
+  readonly controleOverlay?: boolean;
   /** Valor de escolha obtido somente em runtime, quando o gesto publica uma seleção. */
   readonly opcao_selecionada_1?: string;
   /** Rótulos possíveis provados por lista estática do componente; o enviado é o do item clicado. */
@@ -526,6 +528,24 @@ export class TemplateTagger {
     return labelSlug(heading[2]!.replace(/<[^>]*>/g, ' '));
   }
 
+  /** Prop publicada do botão de fechar: valor literal do template, expressão (pode exibir) ou o padrão do componente. */
+  private closeControlOn(def: ComponentDef, attrs: ReadonlyMap<string, string>): boolean {
+    const control = def.closeControl;
+    if (!control) return false;
+    const bound = attrs.get(`[${control.name}]`) ?? attrs.get(`[${control.attr}]`) ?? attrs.get(`[attr.${control.attr}]`);
+    if (bound !== undefined) return bound.trim() !== 'false';
+    const fixed = attrs.get(control.attr) ?? attrs.get(control.name);
+    return fixed === undefined ? control.byDefault : fixed.trim() !== 'false';
+  }
+
+  /** Título do overlay que só existe em runtime: cabeçalho interpolado ou `header` ligado a expressão. */
+  private dynamicOverlayTitle(masked: string, from: number, to: number, attrs: ReadonlyMap<string, string>): boolean {
+    const bound = attrs.get('[header]');
+    if (bound !== undefined && this.stringLiteral(bound) === undefined) return true;
+    const heading = OVERLAY_HEADING_MARKUP.exec(masked.slice(from, to));
+    return !!heading && /\{\{/.test(heading[2]!);
+  }
+
   /** Nome do overlay inline: `header` estático, título do conteúdo ou o gatilho/estado que o abre, sem palavras técnicas. */
   private inlineOverlayName(masked: string, tag: string, tagEnd: number, attrs: ReadonlyMap<string, string>): string {
     const header = attrs.get('header') ?? this.stringLiteral(attrs.get('[header]') ?? '') ?? attrs.get('aria-label');
@@ -932,13 +952,32 @@ export class TemplateTagger {
       const tagDef = ctx.catalog.get(tag);
       const presentEvent = `${tag.replace(/-([a-z0-9])/g, (_match, letter: string) => letter.toUpperCase())}DidPresent`;
       const overlayHost = tagDef?.customElement && tagDef.outputs.has(presentEvent) ? OVERLAY_HOST_TAG.exec(tag) : null;
+      if (!tagDef && !INLINE_OVERLAY_KIND[tag] && OVERLAY_HOST_TAG.test(tag)) {
+        // Web component com nome de overlay sem metadado publicado: sem prova de apresentação, nada é instrumentado.
+        diagnostics.push({ code: 'OVERLAY_METADATA_MISSING', arquivo: ctx.relFile, linha, mensagem: `<${tag}> sem metadado publicado `
+          + '(docs.json do Stencil ou custom-elements.json do pacote): visualizacao e fechar não instrumentados' });
+      }
       const inlineOverlay = INLINE_OVERLAY_KIND[tag] ?? (overlayHost ? INLINE_OVERLAY_HOST_KIND[overlayHost[1]!] ?? 'modal' : undefined);
       const overlayRoot = !viewPlaced && tag !== 'ng-container' && tag !== 'ng-template' && m.index! >= skipViewUntil;
       if (overlayRoot) viewPlaced = true;
       if (inlineOverlay || overlayRoot) {
         const elemento = inlineOverlay ?? ctx.overlay!.elemento;
         const rotulo = (inlineOverlay ? this.inlineOverlayName(masked, tag, tagEnd, attrs) : this.templateTitle(masked)) || ctx.overlay?.nome || '';
-        if (!rotulo) {
+        const close = inlineOverlay ? masked.indexOf(`</${tag}`, tagEnd) : -1;
+        const dynamicTitle = !rotulo && this.dynamicOverlayTitle(masked, inlineOverlay ? tagEnd : 0, close < 0 ? masked.length : close, attrs);
+        // Botão de fechar do próprio web component, ligado pela prop publicada: o runtime envia `fechar-<título>`.
+        if (overlayHost && (rotulo || dynamicTitle) && this.closeControlOn(tagDef!, attrs)) {
+          entries.push({ ...this.createEntry({ id: this.claimId(undefined, `${prefix}-fechar-${this.shortName(rotulo || 'modal')}`, ctx, claimed),
+            evento: 'click', acao: 'clique', elemento: inlineOverlay!, rotulo: rotulo ? overlayActionLabel('fechar', rotulo) : `fechar-[titulo-do-${inlineOverlay}-exibido]`,
+            origem: `fechar de <${tag}>`, linha }, ctx, funcionalidade, tela), controleOverlay: true });
+        }
+        if (!rotulo && this.dynamicOverlayTitle(masked, inlineOverlay ? tagEnd : 0, close < 0 ? masked.length : close, attrs)) {
+          // Título dinâmico (`{{ titulo }}`): como todo valor dinâmico, a planilha registra o significado e o runtime
+          // envia o título exibido; sem contrato fixo, para que nenhum título vire o rótulo de todas as aberturas.
+          const viewId = this.claimId(undefined, `${prefix}-visualizacao`, ctx, claimed);
+          entries.push(this.createEntry({ id: viewId, evento: 'visualizacao', acao: 'visualizacao', elemento, rotulo: `[titulo-do-${elemento}-exibido]`,
+            origem: inlineOverlay ? `<${tag}>` : 'abertura do overlay', linha }, ctx, funcionalidade, tela));
+        } else if (!rotulo) {
           // Só o tipo ("modal") não identifica o overlay no painel: sem nome provado não há visualização.
           diagnostics.push({ code: 'OVERLAY_NAME_UNPROVEN', arquivo: ctx.relFile, linha,
             mensagem: `<${tag}> sem header, título estático ou gatilho nomeado: visualizacao não instrumentada; adicione header ou aria-label` });

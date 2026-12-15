@@ -706,9 +706,9 @@ export class DomEventTracker {
     const path = DomEventTracker.elementsOf(event);
     const overlayIndex = DomEventTracker.overlayRootIndex(path);
     if (overlayIndex < 0 || DomEventTracker.isSelectOverlay(path[overlayIndex]!)) return false;
-    // Host de web component fora do Ionic: controles internos (fechar no shadow DOM) e conteúdo sem contrato não existem
-    // para o CLI e nunca têm linha na planilha; só o que tem contrato próprio é enviado.
-    if (!path[overlayIndex]!.matches(OVERLAY_SELECTOR)) return false;
+    // Host de web component fora do Ionic: só o botão de fechar do próprio componente tem linha na planilha (prop publicada);
+    // os demais controles internos e o conteúdo sem contrato não existem para o CLI e não são enviados.
+    if (!path[overlayIndex]!.matches(OVERLAY_SELECTOR)) return this.emitHostClose(path, overlayIndex);
     const inner = path.slice(0, overlayIndex);
     // Overlay ou conteúdo com contrato da lib (ref, marcador ou superfície) segue esse contrato; aqui só o que nenhum cobre.
     if (path.slice(0, overlayIndex + 1).some((element) => element.hasAttribute('data-at-ref') || element.hasAttribute('data-at-id')
@@ -728,6 +728,32 @@ export class DomEventTracker {
     }
     // O elemento clicado é o próprio overlay: diz ao produto em que tipo de janela a ação aconteceu.
     const elemento = DomEventTracker.overlayKind(path[overlayIndex]!);
+    const build = (environment: string, product: string): Params => {
+      const base = DomEventTracker.baseParams(screen, environment, product);
+      return { ...base, categoria: base['tela']!, elemento, rotulo: label, acao: 'clique' };
+    };
+    void this.dispatch('click', build, `overlay-${label}`).catch((error) => this.warnSafely(`[auto-tracking] falha no envio: ${String(error)}`));
+    return true;
+  }
+
+  /**
+   * Botão de fechar no shadow DOM do host de overlay (`ds-modal`), reconhecido pelo nome acessível ou parte/classe
+   * (`Fechar modal`, `close`): envia `fechar-<título>`, com o título do contrato do host ou o exibido, como na planilha.
+   */
+  private emitHostClose(path: readonly Element[], overlayIndex: number): boolean {
+    if (this.pendingChoice) return false;
+    const host = path[overlayIndex]!;
+    const control = path.slice(0, overlayIndex).find((element) => element.getRootNode() === host.shadowRoot && element.matches(OVERLAY_ACTION_SELECTOR));
+    const names = control ? [control.getAttribute('aria-label'), control.getAttribute('title'), control.getAttribute('part'), control.getAttribute('class')].join(' ') : '';
+    if (!control || control.matches(':disabled, [aria-disabled="true"]') || !/\b(?:fechar|close)/i.test(names)) return false;
+    const contract = DomEventTracker.viewOf(host, this.deps.mode ?? 'classic');
+    if (contract && contract.owner !== this.deps.owner) return false;
+    const context = contract?.rotulo ?? DomEventTracker.overlayTitle(host, control);
+    const screen = this.deps.surfaces?.capture(this.deps.owner);
+    // Sem título não há linha na planilha (o CLI não instrumenta overlay sem nome): nada é enviado.
+    if (!context || !screen) return false;
+    const label = overlayActionLabel('fechar', context);
+    const elemento = contract?.elemento ?? DomEventTracker.overlayKind(host);
     const build = (environment: string, product: string): Params => {
       const base = DomEventTracker.baseParams(screen, environment, product);
       return { ...base, categoria: base['tela']!, elemento, rotulo: label, acao: 'clique' };

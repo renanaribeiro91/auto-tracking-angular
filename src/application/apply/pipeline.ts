@@ -380,6 +380,7 @@ export class TrackingPipeline {
         // componente raiz (casca do app) aparece em todas as telas
         const resolved = screensOf(t.c);
         const telas = resolved.length ? resolved : [t.c.def.selectors.includes(config.root) ? '*' : ORIGIN_SCREEN];
+        for (const entry of result.entries) if (entry.controleOverlay) runtimeContract.add(entry.id);
         entries.push(...result.entries.filter((e) => e.evento !== 'screen_view' || !index.shellComponents?.has(t.c.key)).map((e) => ({ ...e,
           telas: e.evento !== 'screen_view' ? telas : screensOfRoute(t.c).length ? screensOfRoute(t.c) : [`${e.funcionalidade}:${e.tela}`],
           vinculo_tela: e.evento === 'screen_view' || index.routedComponents.has(t.c.key) ? 'rota' as const : 'origem' as const,

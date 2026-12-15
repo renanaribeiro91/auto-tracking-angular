@@ -6,6 +6,9 @@ import * as path from 'path';
 import type { ComponentCatalog, ComponentDef } from '../../application/apply/ports/component-catalog.js';
 
 /** Descobre componentes Angular usados no projeto e nos pacotes instalados. */
+/** Prop booleana que exibe o botão de fechar do componente (`displayButtonClose`, `showCloseIcon`, `hasCloseButton`). */
+const CLOSE_CONTROL_PROP = /^(?:display|show|has)[A-Za-z]*Close[A-Za-z]*$/;
+
 export class AngularComponentCatalogBuilder {
   /** Seletores de elemento de um `selector` Angular (ignora atributos e classes). */
   elementSelectors(selector: string): string[] {
@@ -176,11 +179,42 @@ export class AngularComponentCatalogBuilder {
   }
 
 /** CustomEvents de componentes Stencil são publicados no próprio host e atravessam Shadow DOM. */
+  /**
+   * Web components descritos pelo Custom Elements Manifest do pacote (`customElements` no package.json ou
+   * `custom-elements.json`): eventos e a prop booleana que exibe o botão de fechar do próprio componente.
+   */
+  private readCustomElementsManifest(dir: string, declared: string | undefined, source: string, usedTags: ReadonlySet<string>): ComponentDef[] {
+    const relative = declared && !path.isAbsolute(declared) && !declared.split(/[\\/]/).includes('..') ? declared : 'custom-elements.json';
+    const file = path.join(dir, relative);
+    if (!fs.existsSync(file)) return [];
+    let manifest: { modules?: { declarations?: { tagName?: string; events?: { name?: string }[];
+      attributes?: { name?: string; fieldName?: string; type?: { text?: string }; default?: string }[] }[] }[] };
+    try { manifest = JSON.parse(fs.readFileSync(file, 'utf8')) as typeof manifest; } catch { return []; }
+    const defs: ComponentDef[] = [];
+    for (const declaration of (manifest.modules ?? []).flatMap((module) => module.declarations ?? [])) {
+      const tag = declaration.tagName?.toLowerCase();
+      if (!tag || !usedTags.has(tag)) continue;
+      const outputs = new Map<string, string>();
+      const hostListeners: { event: string; expr: string }[] = [];
+      for (const event of declaration.events ?? []) {
+        if (!event.name || !/^[A-Za-z][\w:-]*$/.test(event.name)) continue;
+        outputs.set(event.name, event.name);
+        hostListeners.push({ event: event.name, expr: `this.${event.name}.emit()` });
+      }
+      const close = (declaration.attributes ?? []).find((attribute) => attribute.name && attribute.fieldName
+        && attribute.type?.text === 'boolean' && CLOSE_CONTROL_PROP.test(attribute.fieldName));
+      defs.push({ selectors: [tag], source, outputs, inputs: new Set(), template: '', methods: new Map(), hostListeners, customElement: true,
+        ...(close ? { closeControl: { name: close.fieldName!, attr: close.name!, byDefault: close.default === 'true' } } : {}) });
+    }
+    return defs;
+  }
+
   private readStencilComponents(dir: string, source: string, usedTags: ReadonlySet<string>): ComponentDef[] {
     const docsFile = path.join(dir, 'dist', 'docs.json');
     if (!fs.existsSync(docsFile)) return [];
     const docs = JSON.parse(fs.readFileSync(docsFile, 'utf8')) as {
-      components?: { tag?: string; events?: { event?: string; bubbles?: boolean; composed?: boolean }[] }[];
+      components?: { tag?: string; events?: { event?: string; bubbles?: boolean; composed?: boolean }[];
+        props?: { name?: string; attr?: string; type?: string; default?: string }[] }[];
     };
     const defs: ComponentDef[] = [];
     for (const component of docs.components ?? []) {
@@ -195,7 +229,12 @@ export class AngularComponentCatalogBuilder {
         outputs.set(event, event);
         hostListeners.push({ event, expr: `this.${event}.emit()` });
       }
-      defs.push({ selectors: [tag], source, outputs, inputs: new Set(), template: '', methods: new Map(), hostListeners, customElement: true });
+      // Botão de fechar do próprio componente: prop booleana de exibição (`displayButtonClose`, `showCloseIcon`); fechar por
+      // teclado ou clique fora (`keyboardClose`, `closeOnClickOutside`) não é gesto em controle visível.
+      const close = component.props?.find((prop) => prop.type === 'boolean' && prop.name && prop.attr
+        && CLOSE_CONTROL_PROP.test(prop.name));
+      defs.push({ selectors: [tag], source, outputs, inputs: new Set(), template: '', methods: new Map(), hostListeners, customElement: true,
+        ...(close ? { closeControl: { name: close.name!, attr: close.attr!, byDefault: close.default === 'true' } } : {}) });
     }
     return defs;
   }
@@ -209,6 +248,7 @@ export class AngularComponentCatalogBuilder {
       peerDependencies?: Record<string, string>;
       module?: string;
       exports?: Record<string, unknown>;
+      customElements?: string;
     };
     const root = JSON.parse(fs.readFileSync(manifest, 'utf8')) as PackageManifest;
     const queue = Object.keys(root.dependencies ?? {}).map((name) => ({ name, from: consumerRoot }));
@@ -238,7 +278,11 @@ export class AngularComponentCatalogBuilder {
       const packageFile = path.join(dir, 'package.json');
       const pkg = fs.existsSync(packageFile) ? JSON.parse(fs.readFileSync(packageFile, 'utf8')) as PackageManifest : {};
 
-      defs.push(...this.readStencilComponents(dir, name, usedTags));
+      const stencil = this.readStencilComponents(dir, name, usedTags);
+      defs.push(...stencil);
+      // Custom Elements Manifest (padrão aberto: Lit, Shoelace, FAST…) para o que o docs.json do Stencil não descreve.
+      const described = new Set(stencil.flatMap((def) => def.selectors));
+      defs.push(...this.readCustomElementsManifest(dir, pkg.customElements, name, usedTags).filter((def) => !described.has(def.selectors[0]!)));
 
       const bundles = new Set<string>();
       for (const folder of fs.readdirSync(dir).filter((entry) => /^fesm\d+$/.test(entry))) {

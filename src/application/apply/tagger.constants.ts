@@ -123,8 +123,11 @@ export const INLINE_OVERLAY_KIND: Readonly<Record<string, string>> = {
 };
 /** Tipo do overlay de web component declarado no template pelo sufixo do host (o restante é modal). */
 export const INLINE_OVERLAY_HOST_KIND: Readonly<Record<string, string>> = { popover: 'popover', alert: 'alerta', 'action-sheet': 'menu-de-opcoes' };
-/** Título visível de overlay no template: cabeçalho HTML, `ion-title` ou componente de título de design system (`ds-heading`). */
-export const OVERLAY_HEADING_MARKUP = /<(h[1-6]|ion-title|[a-z][a-z0-9]*(?:-[a-z0-9]+)*-heading)\b[^>]*>([\s\S]*?)<\/\1\s*>/i;
+/**
+ * Título visível de overlay no template: cabeçalho HTML, `ion-title` ou componente de título/cabeçalho de design system
+ * (`ds-heading`, `ds-header`); `ion-header` agrupa a barra inteira e o título nele é o `ion-title`.
+ */
+export const OVERLAY_HEADING_MARKUP = /<(h[1-6]|ion-title|[a-z][a-z0-9]*(?:-[a-z0-9]+)*-heading|(?!ion-)[a-z][a-z0-9]*(?:-[a-z0-9]+)*-header)\b[^>]*>([\s\S]*?)<\/\1\s*>/i;
 /** Palavras de estado/código no gatilho de um overlay inline (`isModalAjudaOpen` → `ajuda`). */
 export const OVERLAY_NAME_NOISE: ReadonlySet<string> = new Set([
   'is', 'open', 'opened', 'aberto', 'aberta', 'abrir', 'exibir', 'mostrar', 'show', 'visible', 'visivel', 'modal', 'popover',

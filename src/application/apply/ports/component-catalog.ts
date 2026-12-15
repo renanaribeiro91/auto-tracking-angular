@@ -19,6 +19,8 @@ export interface ComponentDef {
   readonly attributes?: readonly string[];
   /** Web component publicado (Stencil): o host é o próprio elemento customizado, sem template Angular. */
   readonly customElement?: boolean;
+  /** Prop booleana publicada que exibe o botão de fechar do próprio componente (`displayButtonClose`) e seu padrão. */
+  readonly closeControl?: { readonly name: string; readonly attr: string; readonly byDefault: boolean };
 }
 
 /** Catálogo de componentes disponível durante a marcação. */
