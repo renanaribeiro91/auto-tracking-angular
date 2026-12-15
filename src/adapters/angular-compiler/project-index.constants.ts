@@ -15,6 +15,9 @@ export const OVERLAY_API = /(modal|dialog|popover|sheet)/i;
 
 /** Controller que apresenta overlay cujo conteúdo não é componente do projeto (design system, alerta, menu). */
 export const OVERLAY_CONTROLLER = /(alert|action.?sheet|modal|popover|dialog|sheet)/i;
+/** Método que apresenta o overlay: controller (`create`/`open`) ou service do projeto (também `abrir`). */
+export const OVERLAY_CONTROLLER_METHOD = /^(?:create|open)$/;
+export const OVERLAY_OPEN_METHOD = /^(?:create|open|abrir)$/;
 /** Onde a API de overlay recebe o título: raiz da chamada, `componentProps` (Ionic) ou `data` (Material). */
 export const OVERLAY_TITLE_PROPERTIES: ReadonlySet<string> = new Set(['header', 'title', 'titulo']);
 /** Opção que lista os gestos do overlay (`buttons`, `botoes`, `actions`, com ou sem prefixo). */

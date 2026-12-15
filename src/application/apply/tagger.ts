@@ -1,6 +1,7 @@
 // T16 + T20 + T21 — marcação data-at-* de toda interação declarada no template; idempotente e preservando ajustes manuais
 import { START_TAG, TemplateAnalysis } from './template-analysis.js';
-import { BACKWARD_ACTION, CHANGE_CONTROL_TAGS, DOM_GESTURES, FORWARD_ACTION, TECHNICAL_EVENT, COMPONENT_NAVIGATION_OUTPUT, OBJECT_VERBS, IONIC_OWN_ACTION, PERSONAL_DATA_EXPRESSION, PERSONAL_FIELD_WORDS, PERSON_WORDS, PERSON_IDENTIFIER_WORDS, PERSONAL_RECORD_WORDS, GENERIC_OWNER_WORDS, CLASSIFIER_WORDS, CHOICE_VERBS, GESTURE_HANDLER_WORDS, BACK_REDUNDANT_WORDS, TECHNICAL_LABEL_WORDS, UI_STRUCTURE_WORDS, ACTION_VERBS, isInputField, looksLikeIdentifier, BOUND_LABEL_ATTRIBUTES, GENERIC_ELEMENT_LABEL, LABEL_ATTRIBUTES, OPTION_CONTAINER_TAGS, COMPOUND_LABEL_INPUT, INLINE_OVERLAY_KIND, OVERLAY_NAME_NOISE } from './tagger.constants.js';
+import { BACKWARD_ACTION, CHANGE_CONTROL_TAGS, DOM_GESTURES, FORWARD_ACTION, TECHNICAL_EVENT, COMPONENT_NAVIGATION_OUTPUT, OBJECT_VERBS, IONIC_OWN_ACTION, PERSONAL_DATA_EXPRESSION, PERSONAL_FIELD_WORDS, PERSON_WORDS, PERSON_IDENTIFIER_WORDS, PERSONAL_RECORD_WORDS, GENERIC_OWNER_WORDS, CLASSIFIER_WORDS, CHOICE_VERBS, GESTURE_HANDLER_WORDS, BACK_REDUNDANT_WORDS, TECHNICAL_LABEL_WORDS, UI_STRUCTURE_WORDS, ACTION_VERBS, isInputField, looksLikeIdentifier, BOUND_LABEL_ATTRIBUTES, GENERIC_ELEMENT_LABEL, LABEL_ATTRIBUTES, OPTION_CONTAINER_TAG, COMPOUND_LABEL_INPUT, INLINE_OVERLAY_HOST_KIND, INLINE_OVERLAY_KIND, OVERLAY_HEADING_MARKUP, OVERLAY_NAME_NOISE } from './tagger.constants.js';
+import { OVERLAY_HOST_TAG } from '../../domain/contract/overlay.js';
 import type { ComponentDef, ComponentCatalog, OutputTrigger } from './ports/component-catalog.js';
 import { joinLabel, labelSlug, MAX_PROVEN_LABEL, productLabel, slug } from '../../domain/contract/slug.js';
 import { decodeOutputBindings, type OutputBinding } from '../../domain/contract/output-bindings.js';
@@ -180,11 +181,11 @@ export class TemplateTagger {
    * técnico sem prefixos. Interpolação não vira rótulo: valores variáveis
    * (nomes, números) não são enviados e o nome da ação é usado no lugar.
    */
-  private staticLabel(html: string, tag: string, tagEnd: number, attrs: ReadonlyMap<string, string>): string {
+  private staticLabel(html: string, tag: string, tagEnd: number, attrs: ReadonlyMap<string, string>, ctx?: TagContext): string {
     const human = this.accessibleCandidates(attrs).find((value) => !looksLikeIdentifier(value) && slug(value).replace(/-/g, '').length >= 2);
     if (human) return human;
     // Texto interno de controle de escolha são as opções (valor enviado em opcao_selecionada_1), não o nome do controle.
-    if (OPTION_CONTAINER_TAGS.has(tag)) return '';
+    if (this.optionContainer(tag, ctx)) return '';
     // conteúdo até o fechamento do próprio elemento, sem tags filhas (ion-label, span, ion-icon)
     const close = html.indexOf(`</${tag}`, tagEnd);
     // Condicional sem texto (borda da aba selecionada, ícone) não muda o que a pessoa lê.
@@ -220,10 +221,18 @@ export class TemplateTagger {
    * ligado a variável). `null` quando não há expressão ou quando o nome indica dado
    * pessoal/de negócio: nesse caso o texto nunca é lido e o rótulo semântico vale.
    */
+  /**
+   * Controle cujo conteúdo são as opções: Ionic e nativo, ou web component publicado com o mesmo papel (`ds-radio-group`).
+   * Componente Angular de biblioteca ou do projeto (`mat-select`, `app-x-select`) mantém o próprio texto e opções.
+   */
+  private optionContainer(tag: string, ctx?: TagContext): boolean {
+    return OPTION_CONTAINER_TAG.test(tag) && (tag === 'select' || tag.startsWith('ion-') || !!ctx?.catalog.get(tag)?.customElement);
+  }
+
   private dynamicLabelSource(html: string, tag: string, tagEnd: number, attrs: ReadonlyMap<string, string>, ctx: TagContext): string | null {
     const bound = this.boundLabelExpressions(attrs, ctx);
     const close = html.indexOf(`</${tag}`, tagEnd);
-    const inner = close === -1 || OPTION_CONTAINER_TAGS.has(tag)
+    const inner = close === -1 || this.optionContainer(tag, ctx)
       ? '' : html.slice(tagEnd, close).replace(/<!--[\s\S]*?-->/g, ' ');
     const interpolations = [...inner.matchAll(/\{\{\s*([\s\S]+?)\s*\}\}/g)].map((match) => match[1]!.replace(/\s+/g, ' '));
     // Vários textos só em filhos são conteúdo (card, linha de lista); quem nomeia o gesto é a ação.
@@ -512,7 +521,7 @@ export class TemplateTagger {
 
   /** Primeiro título do template (h1–h6, ion-title) com texto estático; título interpolado não é provável. */
   private templateTitle(masked: string, from = 0, to = masked.length): string {
-    const heading = /<(h[1-6]|ion-title)\b[^>]*>([\s\S]*?)<\/\1\s*>/i.exec(masked.slice(from, to));
+    const heading = OVERLAY_HEADING_MARKUP.exec(masked.slice(from, to));
     if (!heading || /\{\{|@(?:if|for|switch)\b/.test(heading[2]!)) return '';
     return labelSlug(heading[2]!.replace(/<[^>]*>/g, ' '));
   }
@@ -918,7 +927,12 @@ export class TemplateTagger {
 
       // Abertura de overlay: overlay inline do template ou raiz do componente apresentado por código.
       if (!viewPlaced && tag === 'ng-template' && !m[0].endsWith('/>')) skipViewUntil = this.ngTemplateEnd(masked, m.index!);
-      const inlineOverlay = INLINE_OVERLAY_KIND[tag];
+      // Host de overlay de web component (`ds-modal`): só o evento publicado `<prefixo>DidPresent` prova a apresentação
+      // (mesma prova do runtime). Banner com nome `*-alert` e componente Angular com esse nome não são overlay.
+      const tagDef = ctx.catalog.get(tag);
+      const presentEvent = `${tag.replace(/-([a-z0-9])/g, (_match, letter: string) => letter.toUpperCase())}DidPresent`;
+      const overlayHost = tagDef?.customElement && tagDef.outputs.has(presentEvent) ? OVERLAY_HOST_TAG.exec(tag) : null;
+      const inlineOverlay = INLINE_OVERLAY_KIND[tag] ?? (overlayHost ? INLINE_OVERLAY_HOST_KIND[overlayHost[1]!] ?? 'modal' : undefined);
       const overlayRoot = !viewPlaced && tag !== 'ng-container' && tag !== 'ng-template' && m.index! >= skipViewUntil;
       if (overlayRoot) viewPlaced = true;
       if (inlineOverlay || overlayRoot) {
@@ -939,7 +953,7 @@ export class TemplateTagger {
 
       const visibleLabel = tag === 'form' && (attrs.has('(ngSubmit)') || attrs.has('(submit)'))
         ? this.submitLabel(html, tagEnd)
-        : this.staticLabel(html, tag, tagEnd, attrs);
+        : this.staticLabel(html, tag, tagEnd, attrs, ctx);
       const provenByScreen = new Map<string, readonly string[]>();
       const proven = visibleLabel ? [] : this.provenLabels(masked, m.index!, html, tag, tagEnd, attrs, ctx, provenByScreen);
       const byScreen = proven.length > 1 && provenByScreen.size ? { rotulosPorTela: Object.fromEntries(provenByScreen) } : {};
@@ -1127,7 +1141,7 @@ export class TemplateTagger {
             portalAnchors.set(anchor, anchored);
           }
           if (dynamicLabel && !dynamicIds.includes(id)) dynamicIds.push(id);
-          entries.push(this.createEntry({ id, evento: 'click', acao: 'clique', elemento, rotulo: sheetLabel(rotulo, dynamicLabel), ...(rotulos.length ? { rotulos, ...byScreen } : {}), ...(selectionSource && !navigation || triggers.some((trigger) => trigger.event === 'change' || trigger.event === 'ionChange') ? { opcao_selecionada_1: optionSheet } : {}), origem: `(${output}) em <${tag}>`, linha }, ctx, funcionalidade, tela));
+          entries.push(this.createEntry({ id, evento: 'click', acao: 'clique', elemento, rotulo: sheetLabel(rotulo, dynamicLabel), ...(rotulos.length ? { rotulos, ...byScreen } : {}), ...(selectionSource && !navigation || this.optionContainer(tag, ctx) && /change$/i.test(output) || triggers.some((trigger) => trigger.event === 'change' || trigger.event === 'ionChange') ? { opcao_selecionada_1: optionSheet } : {}), origem: `(${output}) em <${tag}>`, linha }, ctx, funcionalidade, tela));
           if (ownLabel && this.labelBehaviorConflict(ownLabel, handler)) {
             diagnostics.push({ code: 'VISIBLE_LABEL_BEHAVIOR_CONFLICT', arquivo: ctx.relFile, linha, mensagem: `texto '${ownLabel}' contradiz o handler '${handler}'; ação não reclassificada pelo texto` });
           }

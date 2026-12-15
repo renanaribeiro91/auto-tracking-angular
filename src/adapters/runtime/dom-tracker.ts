@@ -8,7 +8,7 @@ import type { TrackingSurfaceDefinition } from '../../domain/contract/tracking-s
 import { trackingSurfaceContract } from '../../domain/contract/tracking-surface.js';
 import type { TrackingMode } from '../../config.js';
 import type { TrackingEvent } from '../../config.js';
-import { CURRENT_SCREEN_ATTRIBUTE, INTERACTIVE_ELEMENT_SELECTOR, OVERLAY_ACTION_SELECTOR, OVERLAY_DISMISS_EVENTS, OVERLAY_HOST_TAG, OVERLAY_KIND, OVERLAY_PRESENT_EVENTS, IONIC_OVERLAY_SELECTOR, NATIVE_DIALOG_SELECTOR, OVERLAY_SELECTOR, OVERLAY_TITLE_SELECTOR, SELECT_OVERLAY_SELECTOR, TRACKED_DOM_EVENTS, EMITTED_OUTPUT_PREFIX } from './dom-tracker.constants.js';
+import { OPTION_TAG, OVERLAY_HEADING_TAG, CURRENT_SCREEN_ATTRIBUTE, INTERACTIVE_ELEMENT_SELECTOR, OVERLAY_ACTION_SELECTOR, OVERLAY_DISMISS_EVENTS, OVERLAY_HOST_TAG, OVERLAY_KIND, OVERLAY_PRESENT_EVENTS, IONIC_OVERLAY_SELECTOR, NATIVE_DIALOG_SELECTOR, OVERLAY_SELECTOR, OVERLAY_TITLE_SELECTOR, SELECT_OVERLAY_SELECTOR, TRACKED_DOM_EVENTS, EMITTED_OUTPUT_PREFIX } from './dom-tracker.constants.js';
 import { DomDiscoveryScheduler } from './dom-discovery-scheduler.js';
 import { decodeScreenRoutes, screenForRoute, screenPath, subfuncionalidadeOf, type ScreenRoute } from '../../domain/contract/screen-binding.js';
 
@@ -271,6 +271,7 @@ export class DomEventTracker {
       overlayOrigins.get(overlay)?.();
       overlayOrigins.delete(overlay);
     };
+    const presented = new WeakSet<Element>();
     const onDismiss = (event: Event): void => { this.settleChoice(); unbindOverlay(event.target); };
     const viewed = new WeakSet<Element>();
     const showOverlay = (overlay: unknown): void => {
@@ -281,7 +282,16 @@ export class DomEventTracker {
         this.emitPresentedScreen(overlay);
       } catch (error) { this.warnSafely(`[auto-tracking] visualização ignorada com segurança: ${String(error)}`); }
     };
-    const onPresent = (event: Event): void => showOverlay(event.target);
+    // Uma visualização por apresentação: o host de web component pode repassar o evento do overlay interno.
+    const onPresent = (event: Event): void => {
+      const overlay = event.target;
+      if (!DomEventTracker.isElement(overlay) || presented.has(overlay)) return;
+      // Só o mesmo ciclo é duplicata; a próxima apresentação do mesmo elemento conta de novo.
+      presented.add(overlay);
+      const timer = setTimeout(() => presented.delete(overlay), 0);
+      (timer as { unref?: () => void }).unref?.();
+      showOverlay(overlay);
+    };
     // Diálogo fora do Ionic: uma visualização por instância aberta (o mesmo <dialog> reaberto conta de novo).
     const showDialogs = (node: Element): void => {
       const dialogs = node.matches(NATIVE_DIALOG_SELECTOR) ? [node] : Array.from(node.querySelectorAll(NATIVE_DIALOG_SELECTOR));
@@ -694,8 +704,11 @@ export class DomEventTracker {
   private emitOverlayAction(event: Event): boolean {
     if (this.pendingChoice) return false; // escolha de select em curso: o próprio controle reporta o valor
     const path = DomEventTracker.elementsOf(event);
-    const overlayIndex = path.findIndex((element) => element.matches(OVERLAY_SELECTOR));
-    if (overlayIndex < 0) return false;
+    const overlayIndex = DomEventTracker.overlayRootIndex(path);
+    if (overlayIndex < 0 || DomEventTracker.isSelectOverlay(path[overlayIndex]!)) return false;
+    // Host de web component fora do Ionic: controles internos (fechar no shadow DOM) e conteúdo sem contrato não existem
+    // para o CLI e nunca têm linha na planilha; só o que tem contrato próprio é enviado.
+    if (!path[overlayIndex]!.matches(OVERLAY_SELECTOR)) return false;
     const inner = path.slice(0, overlayIndex);
     // Overlay ou conteúdo com contrato da lib (ref, marcador ou superfície) segue esse contrato; aqui só o que nenhum cobre.
     if (path.slice(0, overlayIndex + 1).some((element) => element.hasAttribute('data-at-ref') || element.hasAttribute('data-at-id')
@@ -729,7 +742,8 @@ export class DomEventTracker {
    * do overlay. Overlay interno de um select já é o clique de abertura do controle.
    */
   private emitOverlayView(overlay: Element): void {
-    if (!overlay.matches(`${OVERLAY_SELECTOR}, ${NATIVE_DIALOG_SELECTOR}`) || overlay.matches(SELECT_OVERLAY_SELECTOR) || this.pendingChoice) return;
+    if (!overlay.matches(`${OVERLAY_SELECTOR}, ${NATIVE_DIALOG_SELECTOR}`) && !OVERLAY_HOST_TAG.test(overlay.localName)
+      || DomEventTracker.isSelectOverlay(overlay) || this.pendingChoice) return;
     const mode = this.deps.mode ?? 'classic';
     const contract = [overlay, ...Array.from(overlay.querySelectorAll('[data-at-ref], [data-at-view]'))]
       .map((element) => DomEventTracker.viewOf(element, mode)).find((view) => view !== null);
@@ -899,7 +913,7 @@ export class DomEventTracker {
       const hidden = (node: Node): boolean => {
         for (let parent = node.parentElement; parent && parent !== element; parent = parent.parentElement) {
           if (parent.hasAttribute('hidden') || parent.getAttribute('aria-hidden') === 'true'
-            || ['script', 'style', 'option', 'ion-select-option'].includes(parent.localName)) return true;
+            || ['script', 'style', 'option'].includes(parent.localName) || parent.localName.endsWith('-select-option')) return true;
         }
         return false;
       };
@@ -938,8 +952,30 @@ export class DomEventTracker {
     const labelledBy = overlay.getAttribute('aria-labelledby')?.split(/\s+/).map((id) => overlay.ownerDocument.getElementById(id))
       .find((element): element is HTMLElement => !!element);
     const heading = labelledBy ?? (overlay.hasAttribute('aria-label') ? overlay
-      : Array.from(overlay.querySelectorAll(OVERLAY_TITLE_SELECTOR)).find((element) => !target || (!target.contains(element) && !element.contains(target))));
+      : DomEventTracker.firstOutside(overlay.querySelectorAll(OVERLAY_TITLE_SELECTOR), target)
+        ?? DomEventTracker.firstOutside(Array.from(overlay.querySelectorAll('*')).filter((element) => OVERLAY_HEADING_TAG.test(element.localName)), target));
     return heading ? DomEventTracker.currentLabel(heading) : '';
+  }
+
+  private static firstOutside(elements: ArrayLike<Element>, target?: Element): Element | undefined {
+    return Array.from(elements).find((element) => !target || (!target.contains(element) && !element.contains(target)));
+  }
+
+  /**
+   * Raiz do overlay no caminho do evento. Overlay de web component (`ds-modal`) guarda o diálogo no shadow DOM e o
+   * conteúdo/título no light DOM: a raiz é o host, nunca o diálogo interno.
+   */
+  private static overlayRootIndex(path: readonly Element[]): number {
+    const index = path.findIndex((element) => element.matches(OVERLAY_SELECTOR));
+    if (index < 0) return index;
+    const host = (path[index]!.getRootNode() as { host?: Element }).host;
+    const hostIndex = host && OVERLAY_HOST_TAG.test(host.localName) ? path.indexOf(host, index) : -1;
+    return hostIndex > index ? hostIndex : index;
+  }
+
+  /** Overlay que um select abre para as próprias opções: a escolha é reportada pelo controle, não pelo overlay. */
+  private static isSelectOverlay(overlay: Element): boolean {
+    return overlay.matches(SELECT_OVERLAY_SELECTOR) || Array.from(overlay.children).some((child) => child.matches(SELECT_OVERLAY_SELECTOR));
   }
 
   /**
@@ -954,12 +990,15 @@ export class DomEventTracker {
       component = level.find((element) => element.localName.includes('-') && !/^(?:ion|mat|cdk)-/.test(element.localName));
       level = level.flatMap((element) => Array.from(element.children));
     }
-    const name = component ? overlayComponentName(component.localName) : '';
+    // Host de web component (`ds-modal`) não apresenta componente: o primeiro elemento customizado é peça do design
+    // system (ícone, texto) e não nomeia o overlay.
+    const name = component && !(OVERLAY_HOST_TAG.test(overlay.localName) && !overlay.matches(OVERLAY_SELECTOR)) ? overlayComponentName(component.localName) : '';
     return DomEventTracker.overlayTitle(overlay) || name;
   }
 
   private static overlayKind(overlay: Element): string {
-    return OVERLAY_KIND[overlay.localName] ?? 'modal';
+    const suffix = OVERLAY_HOST_TAG.exec(overlay.localName)?.[1];
+    return OVERLAY_KIND[overlay.localName] ?? (suffix ? OVERLAY_KIND[`ion-${suffix}`] : undefined) ?? 'modal';
   }
 
   private static visibleLabel(element: Element): string {
@@ -988,13 +1027,16 @@ export class DomEventTracker {
     if (value === undefined || value === null || value === '') return null;
 
     const values = Array.isArray(value) ? value : [value];
-    const options = new Map<unknown, Element>();
-    element.querySelectorAll('ion-select-option, option, ion-segment-button, ion-radio').forEach((option) => {
+    const options = new Map<string, Element>();
+    // Opções de qualquer design system pelo nome (`ds-radio`, `ds-select-option`, `ds-segment-button`) ou papel ARIA.
+    Array.from(element.querySelectorAll('*')).filter((option) => OPTION_TAG.test(option.localName)
+      || option.matches('option, [role="radio"], [role="option"]')).forEach((option) => {
       const optionValue = (option as Element & { value?: unknown }).value;
-      if (!options.has(optionValue)) options.set(optionValue, option);
+      // `detail.value` numérico e `value` da opção em texto (ou o inverso) são a mesma opção.
+      if (optionValue !== undefined && optionValue !== null && !options.has(String(optionValue))) options.set(String(optionValue), option);
     });
     const labels = values.map((item) => {
-        const option = options.get(item);
+        const option = item === undefined || item === null ? undefined : options.get(String(item));
         // O valor técnico só liga evento e opção. Nunca é um fallback de Analytics.
         const text = option ? DomEventTracker.currentLabel(option) : '';
         return text || null;

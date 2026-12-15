@@ -17,6 +17,8 @@ export interface ComponentDef {
   readonly truthyInputs?: ReadonlySet<string>;
   /** Diretiva de atributo: nomes de atributo do seletor (`[bscSwipe]` → `bscswipe`), em minúsculas. */
   readonly attributes?: readonly string[];
+  /** Web component publicado (Stencil): o host é o próprio elemento customizado, sem template Angular. */
+  readonly customElement?: boolean;
 }
 
 /** Catálogo de componentes disponível durante a marcação. */

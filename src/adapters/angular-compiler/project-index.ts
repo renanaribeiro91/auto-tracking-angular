@@ -9,7 +9,7 @@ import { RouteTreeBuilder } from './route-tree.js';
 import { START_TAG, TemplateAnalysis } from '../../application/apply/template-analysis.js';
 import type { ComponentDef } from '../../application/apply/ports/component-catalog.js';
 import type { OverlayDeclaration, OverlayVariant, ComponentInfo, InlineTemplate, OverlaySite, ProjectIndex, ServiceInfo, SurfaceDeclaration } from '../../application/apply/ports/project-index.js';
-import { OVERLAY_API, OVERLAY_BUTTON_LIST, OVERLAY_BUTTON_TEXT, OVERLAY_CONTROLLER, OVERLAY_TITLE_PROPERTIES, PROJECT_INDEX_IGNORED_DIRECTORIES, TEST_DOUBLE_CLASS_PATTERN, TEST_DOUBLE_FILE_PATTERN, TEST_INFRASTRUCTURE_FILE_PATTERN } from './project-index.constants.js';
+import { OVERLAY_API, OVERLAY_BUTTON_LIST, OVERLAY_BUTTON_TEXT, OVERLAY_CONTROLLER, OVERLAY_CONTROLLER_METHOD, OVERLAY_OPEN_METHOD, OVERLAY_TITLE_PROPERTIES, PROJECT_INDEX_IGNORED_DIRECTORIES, TEST_DOUBLE_CLASS_PATTERN, TEST_DOUBLE_FILE_PATTERN, TEST_INFRASTRUCTURE_FILE_PATTERN } from './project-index.constants.js';
 export type { ComponentInfo, InlineTemplate, ProjectIndex } from '../../application/apply/ports/project-index.js';
 
 /** Chamada `this.metodo()` ou `this.dependencia.metodo()` dentro de uma classe do projeto. */
@@ -719,6 +719,38 @@ export class AngularProjectIndexer {
     });
   }
 
+  /**
+   * O método do service do projeto chama `create`/`open` de um controller de overlay, direto ou por outro método da
+   * mesma classe (`this.mostrar(cfg)`): esse wrapper já é indexado lá dentro.
+   */
+  private serviceWrapsOverlayController(serviceKey: string | undefined, method: string,
+    recordsByFile: ReadonlyMap<string, ReadonlyMap<string, ClassRecord>>, services: ReadonlyMap<string, ServiceInfo>): boolean {
+    const service = serviceKey ? services.get(serviceKey) : undefined;
+    const members = service ? recordsByFile.get(service.tsFile)?.get(service.className)?.declaration.members ?? [] : [];
+    const memberNamed = (name: string) => members.find((item) => item.name && ts.isIdentifier(item.name) && item.name.text === name);
+    const pending = [method];
+    const seen = new Set<string>();
+    for (let current = pending.pop(); current !== undefined; current = pending.pop()) {
+      const member = seen.has(current) ? undefined : memberNamed(current);
+      seen.add(current);
+      if (!member) continue;
+      let found = false;
+      const visit = (node: ts.Node): void => {
+        if (found) return;
+        if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)) {
+          const receiver = node.expression.expression;
+          if (receiver.kind === ts.SyntaxKind.ThisKeyword) pending.push(node.expression.name.text);
+          const name = ts.isPropertyAccessExpression(receiver) ? receiver.name.text : ts.isIdentifier(receiver) ? receiver.text : '';
+          if (OVERLAY_CONTROLLER_METHOD.test(node.expression.name.text) && OVERLAY_CONTROLLER.test(name)) { found = true; return; }
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(member);
+      if (found) return true;
+    }
+    return false;
+  }
+
   /** O que a abertura de um overlay declara: título, botões e opções que decidem os gestos do componente apresentado. */
   private overlayDeclaration(first: ts.Expression, second: ts.Expression | undefined): OverlayDeclaration {
     const { props, known } = this.overlayOptions(first, second);
@@ -1134,17 +1166,24 @@ export class AngularProjectIndexer {
         }
 
         if (owner && methodName && ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)
-          && /^(?:create|open)$/.test(node.expression.name.text) && node.arguments.length) {
+          && OVERLAY_OPEN_METHOD.test(node.expression.name.text) && node.arguments.length) {
           const receiver = node.expression.expression;
           const name = ts.isPropertyAccessExpression(receiver) ? receiver.name.text : ts.isIdentifier(receiver) ? receiver.text : '';
           const opensProjectComponent = node.arguments.some((argument) =>
             this.componentReferencesIn(argument, file, undefined, sourceFiles, recordsByName, recordsByFile).size > 0);
-          if (OVERLAY_CONTROLLER.test(name) && !/service/i.test(name) && !opensProjectComponent) {
+          // Service de overlay (`modalDinamicoService.abrir({ titulo })`) só abre aqui quando a própria chamada declara o título
+          // e o método do service não embrulha um controller do projeto: esse já é contado lá dentro, com as variantes.
+          const service = /service/i.test(name);
+          const wrapped = service && this.serviceWrapsOverlayController(
+            (components.find((item) => item.key === owner!.key)?.serviceDependencies ?? services.get(owner.key)?.dependencies)?.get(name),
+            node.expression.name.text, recordsByFile, services);
+          if (OVERLAY_CONTROLLER.test(name) && !opensProjectComponent && (service || OVERLAY_CONTROLLER_METHOD.test(node.expression.name.text))
+            && (!service || !wrapped && !!this.overlayDeclaration(node.arguments[0]!, node.arguments[1]).titulo)) {
             const componentKey = `overlay-site\0${file}\0${node.getStart()}`;
             const line = source.getLineAndCharacterOfPosition(node.getStart()).line + 1;
             overlaySites.push({ componentKey, file, line, ...(owner.kind === 'service' ? { abertura: { ownerKey: owner.key, method: methodName } } : {}), origem: `${name}.${node.expression.name.text}() em ${owner.className}.${methodName}`,
               elemento: /alert/i.test(name) ? 'alerta' : /action.?sheet/i.test(name) ? 'menu-de-opcoes' : /popover/i.test(name) ? 'popover' : 'modal',
-              ...this.overlayDeclaration(node.arguments[0]!, node.arguments[1]) });
+              ...this.overlayDeclaration(node.arguments[0]!, node.arguments[1]), ...(service ? { servico: true } : {}) });
             const signature = this.methodOf(node);
             if (signature?.parameters.length) pendingOverlays.push({ componentKey, ownerKey: owner.key, method: methodName, signature, node });
             components.push({ key: componentKey, className: `${owner.className}-${methodName}`, tsFile: file, templateFile: null, inlineTemplate: false, inline: null,

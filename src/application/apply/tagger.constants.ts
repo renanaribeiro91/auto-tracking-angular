@@ -111,15 +111,24 @@ export const OBJECT_VERBS: ReadonlySet<string> = new Set(['abrir', 'abre', 'most
 
 export const GENERIC_ELEMENT_LABEL = /^(?:link|botao|button|item|card|elemento|opcao|option|acao|action|lista|list)$/;
 
-/** Controles cujo conteúdo são as opções (o valor escolhido), nunca o nome do controle. */
-export const OPTION_CONTAINER_TAGS: ReadonlySet<string> = new Set(['select', 'ion-select', 'ion-radio-group', 'ion-segment']);
+/**
+ * Controles cujo conteúdo são as opções (o valor escolhido), nunca o nome do controle: `select` nativo e o grupo de
+ * qualquer design system pelo nome (`ion-radio-group`, `ds-select`, `x-segment`, `y-checkbox-group`).
+ */
+export const OPTION_CONTAINER_TAG = /^(?:select|[a-z][a-z0-9]*(?:-[a-z0-9]+)*-(?:select|radio-group|segment|checkbox-group))$/;
 
 /** Overlays declarados no template e o tipo enviado em `elemento` na `visualizacao` (o mesmo vocabulário do runtime). */
 export const INLINE_OVERLAY_KIND: Readonly<Record<string, string>> = {
   'ion-modal': 'modal', 'ion-popover': 'popover', 'ion-alert': 'alerta', 'ion-action-sheet': 'menu-de-opcoes',
 };
+/** Tipo do overlay de web component declarado no template pelo sufixo do host (o restante é modal). */
+export const INLINE_OVERLAY_HOST_KIND: Readonly<Record<string, string>> = { popover: 'popover', alert: 'alerta', 'action-sheet': 'menu-de-opcoes' };
+/** Título visível de overlay no template: cabeçalho HTML, `ion-title` ou componente de título de design system (`ds-heading`). */
+export const OVERLAY_HEADING_MARKUP = /<(h[1-6]|ion-title|[a-z][a-z0-9]*(?:-[a-z0-9]+)*-heading)\b[^>]*>([\s\S]*?)<\/\1\s*>/i;
 /** Palavras de estado/código no gatilho de um overlay inline (`isModalAjudaOpen` → `ajuda`). */
 export const OVERLAY_NAME_NOISE: ReadonlySet<string> = new Set([
   'is', 'open', 'opened', 'aberto', 'aberta', 'abrir', 'exibir', 'mostrar', 'show', 'visible', 'visivel', 'modal', 'popover',
   'alert', 'alerta', 'sheet', 'action', 'trigger', 'btn', 'button', 'botao', 'id', 'this',
+  // Literal e pipe não nomeiam nada (`[isOpen]="true"`, `aberto$ | async`).
+  'true', 'false', 'null', 'undefined', 'async',
 ]);

@@ -431,7 +431,8 @@ export class TrackingPipeline {
           // O que só existe em runtime aparece como marcador, nunca some.
           // Sem título, o nome do componente apresentado; o tipo já vai em `elemento` e no rótulo seria termo técnico.
           const context = heading ? labelSlug(heading) : heading === undefined ? overlayComponentName(presented?.selectors[0] ?? '') : placeholder;
-          for (const text of overlayGestures(declaration, presented)) {
+          // Service do projeto apresenta componente com contrato próprio: o clique sai por esse contrato, não pela abertura.
+          for (const text of site.servico ? [] : overlayGestures(declaration, presented)) {
             const action = text === null ? '' : labelSlug(text);
             addRow('click', action && !context.startsWith('[') ? overlayActionLabel(action, context)
               : `${action ? overlayActionLabel(action, '') : '[rotulo-do-botao-exibido]'}-${context}`, telas);

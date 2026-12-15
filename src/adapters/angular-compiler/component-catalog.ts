@@ -195,7 +195,7 @@ export class AngularComponentCatalogBuilder {
         outputs.set(event, event);
         hostListeners.push({ event, expr: `this.${event}.emit()` });
       }
-      defs.push({ selectors: [tag], source, outputs, inputs: new Set(), template: '', methods: new Map(), hostListeners });
+      defs.push({ selectors: [tag], source, outputs, inputs: new Set(), template: '', methods: new Map(), hostListeners, customElement: true });
     }
     return defs;
   }

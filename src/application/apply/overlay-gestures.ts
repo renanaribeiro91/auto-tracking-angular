@@ -1,6 +1,7 @@
 import type { ComponentDef } from './ports/component-catalog.js';
 import type { OverlaySite } from './ports/project-index.js';
 import { ATTRIBUTE_PATTERN, START_TAG_PATTERN } from './template-analysis.constants.js';
+import { OVERLAY_HEADING_MARKUP } from './tagger.constants.js';
 
 const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'source', 'track', 'wbr']);
 const ACTION_TAG = /^(?:button|ion-button|ion-fab-button|ion-chip)$/;
@@ -22,7 +23,7 @@ function gestureText(template: string, tag: string, end: number, attrs: Readonly
 
 /** Cabeçalho do componente de biblioteca: texto fixo, `null` se interpolado, `undefined` se não houver. */
 export function overlayHeading(def: ComponentDef | undefined): string | null | undefined {
-  const text = /<(h[1-6]|ion-title)\b[^>]*>([\s\S]*?)<\/\1\s*>/.exec(def?.template ?? '')?.[2]?.replace(/<[^>]*>/g, ' ').trim();
+  const text = OVERLAY_HEADING_MARKUP.exec(def?.template ?? '')?.[2]?.replace(/<[^>]*>/g, ' ').trim();
   return !text ? undefined : text.includes('{{') ? null : text;
 }
 
