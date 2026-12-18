@@ -10,6 +10,7 @@ import type { TrackingMode } from '../../config.js';
 import type { TrackingEvent } from '../../config.js';
 import { OPTION_TAG, OVERLAY_HEADING_TAG, CURRENT_SCREEN_ATTRIBUTE, INTERACTIVE_ELEMENT_SELECTOR, OVERLAY_ACTION_SELECTOR, OVERLAY_DISMISS_EVENTS, OVERLAY_HOST_TAG, OVERLAY_KIND, OVERLAY_PRESENT_EVENTS, IONIC_OVERLAY_SELECTOR, NATIVE_DIALOG_SELECTOR, OVERLAY_SELECTOR, OVERLAY_TITLE_SELECTOR, SELECT_OVERLAY_SELECTOR, TRACKED_DOM_EVENTS, EMITTED_OUTPUT_PREFIX } from './dom-tracker.constants.js';
 import { DomDiscoveryScheduler } from './dom-discovery-scheduler.js';
+import { chosenDate, DATE_CONTROL_TAG, DATE_INPUT_TYPE, PERSONAL_DATE } from '../../domain/contract/date-choice.js';
 import { decodeScreenRoutes, screenForRoute, screenPath, subfuncionalidadeOf, type ScreenRoute } from '../../domain/contract/screen-binding.js';
 
 export interface DomTrackerDeps {
@@ -1053,6 +1054,12 @@ export class DomEventTracker {
     if (value === undefined || value === null || value === '') return null;
 
     const values = Array.isArray(value) ? value : [value];
+    // Calendário não tem opções: o valor escolhido é a própria data, enviada como veio; nascimento é dado pessoal.
+    if (DomEventTracker.isDateControl(element) || (target && DomEventTracker.isDateControl(target))) {
+      if (DomEventTracker.personalDate(element) || (target && DomEventTracker.personalDate(target))) return null;
+      const dates = values.map(chosenDate);
+      return dates.every((date): date is string => date !== null) ? dates.join(',') : null;
+    }
     const options = new Map<string, Element>();
     // Opções de qualquer design system pelo nome (`ds-radio`, `ds-select-option`, `ds-segment-button`) ou papel ARIA.
     Array.from(element.querySelectorAll('*')).filter((option) => OPTION_TAG.test(option.localName)
@@ -1068,6 +1075,15 @@ export class DomEventTracker {
         return text || null;
       });
     return labels.every((label): label is string => label !== null) ? labels.join(',') : null;
+  }
+
+  private static isDateControl(element: Element): boolean {
+    return DATE_CONTROL_TAG.test(element.localName) || element.localName === 'input' && DATE_INPUT_TYPE.test((element as HTMLInputElement).type);
+  }
+
+  /** Qualquer nome do campo (rótulo, aria, formControlName, id) que indique data de pessoa. */
+  private static personalDate(element: Element): boolean {
+    return element.getAttributeNames().some((name) => !name.startsWith('data-at-') && PERSONAL_DATE.test(slug(element.getAttribute(name))));
   }
 
   /** Parâmetro complementar só sai se o schema do consumidor o aceita: nunca derruba o evento por isso. */

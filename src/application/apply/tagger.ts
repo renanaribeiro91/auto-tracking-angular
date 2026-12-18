@@ -10,6 +10,7 @@ import { decodeTrackingToken } from '../../domain/contract/tracking-token.js';
 import { encodeTrackingToken } from '../../domain/contract/tracking-token-encoder.js';
 import type { TrackingElement } from '../../domain/contract/tracking-element.js';
 import type { NumericSelection } from './selection-provenance.js';
+import { DATE_CONTROL_TAG, DATE_OPTION_PLACEHOLDER, PERSONAL_DATE } from '../../domain/contract/date-choice.js';
 import ts from 'typescript';
 
 export interface TagEntry {
@@ -1027,7 +1028,10 @@ export class TemplateTagger {
         if (values?.length) { desired.set('data-at-option-allowed', values.join('|')); derived.add('data-at-option-allowed'); }
       }
       // Campo público comprovado nomeia o valor; sem ele, o significado genérico.
-      const optionSheet = selectionSource ? this.optionPlaceholder(selectionSource.includes('.') ? selectionSource.split('.').pop()! : 'nome', [...attrs].find(([name]) => name.startsWith('('))?.[1] ?? '', selectionSource.split('.')[0]!, selectionList) : '[valor-selecionado]';
+      // Calendário: o valor é a data escolhida; data de nascimento é dado pessoal e não declara opção.
+      const dateControl = DATE_CONTROL_TAG.test(tag);
+      const personalDate = dateControl && [...attrs].some(([name, value]) => !name.startsWith('data-at-') && PERSONAL_DATE.test(slug(value)));
+      const optionSheet = dateControl ? DATE_OPTION_PLACEHOLDER : selectionSource ? this.optionPlaceholder(selectionSource.includes('.') ? selectionSource.split('.').pop()! : 'nome', [...attrs].find(([name]) => name.startsWith('('))?.[1] ?? '', selectionSource.split('.')[0]!, selectionList) : '[valor-selecionado]';
       // Planilha registra o significado do valor dinâmico, nunca a expressão de código.
       const sheetLabel = (rotulo: string, dynamic: boolean): string => dynamic ? this.dynamicPlaceholder(dynamicSource ?? '') : rotulo;
       if (rotulos.length && ctx.mode !== 'ref') {
@@ -1096,7 +1100,7 @@ export class TemplateTagger {
           desired.set('data-at-event', event);
           derived.add('data-at-event');
         }
-        entries.push(this.createEntry({ id, evento: 'click', acao: 'clique', elemento: attrs.get('data-at-elemento') ?? elemento, rotulo: sheetLabel(rotulo, !!dynamicSource), ...(rotulos.length ? { rotulos, ...byScreen } : {}), ...(selectionSource || selectionInput || event === 'change' || event === 'ionChange' ? { opcao_selecionada_1: optionSheet } : {}), origem: domBinding ?? (this.ionicOwnAction(tag, attrs) ? `<${tag}>` : 'routerLink'), linha }, ctx, funcionalidade, tela));
+        entries.push(this.createEntry({ id, evento: 'click', acao: 'clique', elemento: attrs.get('data-at-elemento') ?? elemento, rotulo: sheetLabel(rotulo, !!dynamicSource), ...(rotulos.length ? { rotulos, ...byScreen } : {}), ...(!personalDate && (selectionSource || selectionInput || event === 'change' || event === 'ionChange') ? { opcao_selecionada_1: optionSheet } : {}), origem: domBinding ?? (this.ionicOwnAction(tag, attrs) ? `<${tag}>` : 'routerLink'), linha }, ctx, funcionalidade, tela));
       }
 
       // saídas de componentes: (onClick), (voltar), (onChange)... mapeadas até o gesto DOM que as dispara
@@ -1180,7 +1184,7 @@ export class TemplateTagger {
             portalAnchors.set(anchor, anchored);
           }
           if (dynamicLabel && !dynamicIds.includes(id)) dynamicIds.push(id);
-          entries.push(this.createEntry({ id, evento: 'click', acao: 'clique', elemento, rotulo: sheetLabel(rotulo, dynamicLabel), ...(rotulos.length ? { rotulos, ...byScreen } : {}), ...(selectionSource && !navigation || this.optionContainer(tag, ctx) && /change$/i.test(output) || triggers.some((trigger) => trigger.event === 'change' || trigger.event === 'ionChange') ? { opcao_selecionada_1: optionSheet } : {}), origem: `(${output}) em <${tag}>`, linha }, ctx, funcionalidade, tela));
+          entries.push(this.createEntry({ id, evento: 'click', acao: 'clique', elemento, rotulo: sheetLabel(rotulo, dynamicLabel), ...(rotulos.length ? { rotulos, ...byScreen } : {}), ...(!personalDate && (selectionSource && !navigation || (dateControl || this.optionContainer(tag, ctx)) && /change$/i.test(output) || triggers.some((trigger) => trigger.event === 'change' || trigger.event === 'ionChange')) ? { opcao_selecionada_1: optionSheet } : {}), origem: `(${output}) em <${tag}>`, linha }, ctx, funcionalidade, tela));
           if (ownLabel && this.labelBehaviorConflict(ownLabel, handler)) {
             diagnostics.push({ code: 'VISIBLE_LABEL_BEHAVIOR_CONFLICT', arquivo: ctx.relFile, linha, mensagem: `texto '${ownLabel}' contradiz o handler '${handler}'; ação não reclassificada pelo texto` });
           }
